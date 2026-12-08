@@ -384,24 +384,9 @@ impl MasterPty for UnixMasterPty {
 }
 
 /// Represents the master end of a pty.
-/// EOT will be sent, and then the file descriptor will be closed when
-/// the Pty is dropped.
+/// The file descriptor is closed when the Pty is dropped.
 struct UnixMasterWriter {
     fd: PtyFd,
-}
-
-impl Drop for UnixMasterWriter {
-    fn drop(&mut self) {
-        let mut t: libc::termios = unsafe { std::mem::MaybeUninit::zeroed().assume_init() };
-        if unsafe { libc::tcgetattr(self.fd.0.as_raw_fd(), &mut t) } == 0 {
-            // EOF is only interpreted after a newline, so if it is set,
-            // we send a newline followed by EOF.
-            let eot = t.c_cc[libc::VEOF];
-            if eot != 0 {
-                let _ = self.fd.0.write_all(&[b'\n', eot]);
-            }
-        }
-    }
 }
 
 impl Write for UnixMasterWriter {
@@ -410,5 +395,38 @@ impl Write for UnixMasterWriter {
     }
     fn flush(&mut self) -> Result<(), io::Error> {
         self.fd.flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    /// Dropping the writer must not inject input into the pty: a newline
+    /// followed by EOT can confirm a pending command line in the child.
+    #[test]
+    fn dropping_writer_does_not_send_newline_and_eof() {
+        let (master, mut slave) = openpty(PtySize::default()).unwrap();
+
+        // Raw mode so the bytes are readable immediately, without echo or
+        // line buffering.
+        unsafe {
+            let mut termios: libc::termios = std::mem::zeroed();
+            assert_eq!(libc::tcgetattr(slave.fd.as_raw_fd(), &mut termios), 0);
+            libc::cfmakeraw(&mut termios);
+            assert_eq!(
+                libc::tcsetattr(slave.fd.as_raw_fd(), libc::TCSANOW, &termios),
+                0
+            );
+        }
+
+        let mut writer = master.take_writer().unwrap();
+        writer.write_all(b"hello").unwrap();
+        drop(writer);
+
+        let mut buf = [0u8; 64];
+        let n = slave.fd.read(&mut buf).unwrap();
+        assert_eq!(&buf[..n], b"hello");
     }
 }
