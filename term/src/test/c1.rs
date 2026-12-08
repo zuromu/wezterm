@@ -60,6 +60,26 @@ fn test_hts() {
 }
 
 #[test]
+fn test_hts_past_right_edge() {
+    // CUP clamps to the right margin but keeps x == cols so that a cursor
+    // belonging to a wrapped line isn't forgotten across a resize. HTS at
+    // that position must be ignored: there is no tab stop column to set.
+    for hts in [&b"\x88"[..], &b"\x1bH"[..]] {
+        let mut term = TestTerm::new(3, 25, 0);
+        term.print("\x1b[;26H");
+        term.assert_cursor_pos(25, 0, None, None);
+        term.print(hts);
+
+        // HTS still sets a stop at a column that exists.
+        term.cup(2, 0);
+        term.print(hts);
+        term.cup(0, 0);
+        term.print("\t");
+        term.assert_cursor_pos(2, 0, None, None);
+    }
+}
+
+#[test]
 fn test_ri() {
     let mut term = TestTerm::new(4, 2, 0);
     term.print("a\r\nb\r\nc\r\nd.");

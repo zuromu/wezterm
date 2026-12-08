@@ -81,7 +81,12 @@ impl TabStop {
     }
 
     fn set_tab_stop(&mut self, col: usize) {
-        self.tabs[col] = true;
+        // The cursor may legitimately sit one column past the right edge
+        // (see the clamp in set_cursor_pos), and there is no tab stop to
+        // set there. This mirrors the get_mut in TabStop::clear.
+        if let Some(tab) = self.tabs.get_mut(col) {
+            *tab = true;
+        }
     }
 
     fn find_prev_tab_stop(&self, col: usize) -> Option<usize> {
