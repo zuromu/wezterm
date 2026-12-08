@@ -189,7 +189,7 @@ impl CommandBuilderFrag {
             if let Some(cwd) = self.cwd.clone() {
                 builder.cwd(cwd);
             }
-            (Some(builder), None)
+            (Some(builder), self.cwd.clone())
         } else {
             (None, self.cwd.clone())
         }
@@ -344,3 +344,26 @@ struct MuxPaneInfo {
     pub pixel_height: usize,
 }
 impl_lua_conversion_dynamic!(MuxPaneInfo);
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn args_and_cwd_are_both_forwarded() {
+        let frag = CommandBuilderFrag {
+            args: Some(vec!["wezterm-test".to_string()]),
+            cwd: Some("/tmp/wezterm-test-cwd".to_string()),
+            ..Default::default()
+        };
+
+        let (builder, command_dir) = frag.to_command_builder();
+
+        let builder = builder.expect("args should produce a CommandBuilder");
+        assert_eq!(
+            builder.get_cwd().and_then(|cwd| cwd.to_str()),
+            Some("/tmp/wezterm-test-cwd")
+        );
+        assert_eq!(command_dir.as_deref(), Some("/tmp/wezterm-test-cwd"));
+    }
+}
