@@ -958,7 +958,15 @@ impl TerminalState {
 
         let canon = canon.canonicalize(text);
         let de_fanged = canon.replace("\x1b[200~", "").replace("\x1b[201~", "");
-        buf.push_str(&de_fanged);
+        // Don't let pasted control characters reach the PTY. The tty driver
+        // acts on things like ^C, ^\ or ^Z before the application ever sees
+        // them, so a paste could otherwise interrupt the foreground job and
+        // feed the rest of the text to the shell. Keep tab, newline and
+        // carriage return, which are ordinary paste content.
+        buf.extend(de_fanged.chars().filter(|c| match c {
+            '\t' | '\n' | '\r' => true,
+            c => !c.is_control(),
+        }));
 
         if self.bracketed_paste {
             buf.push_str("\x1b[201~");
@@ -2906,6 +2914,12 @@ mod test {
         fn color_palette(&self) -> ColorPalette {
             ColorPalette::default()
         }
+
+        fn canonicalize_pasted_newlines(&self) -> crate::config::NewlineCanon {
+            // Keep pastes byte-for-byte so the tests don't depend on the
+            // platform default (CRLF on Windows, CR elsewhere).
+            crate::config::NewlineCanon::None
+        }
     }
 
     /// Captures everything the terminal writes and signals on flush, so a test
@@ -2969,5 +2983,33 @@ mod test {
         let response = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
         // 7369746D is hex for "sitm"; 1B5B336D is hex for the SGR italics sequence.
         assert_eq!(response, "\x1bP1+r7369746D=1B5B336D\x1b\\");
+    }
+
+    /// Sends `text` as a paste and returns everything written to the PTY.
+    fn paste_output(bracketed: bool, text: &str) -> String {
+        let buffer = Arc::new(Mutex::new(Vec::new()));
+        let (mut state, flushed_rx) = capture_terminal(&buffer);
+        state.bracketed_paste = bracketed;
+        state.send_paste(text).expect("send_paste failed");
+        flushed_rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("terminal did not flush the paste");
+        let output = String::from_utf8(buffer.lock().unwrap().clone()).unwrap();
+        output
+    }
+
+    #[test]
+    fn paste_drops_control_characters_in_bracketed_mode() {
+        // ^C, ^\, ^Z, ESC, NUL and DEL must not reach the tty driver, which
+        // would act on them (interrupting the job and feeding the rest of the
+        // paste to the shell). Tab, newline and carriage return are kept.
+        let output = paste_output(true, "echo one\x03\x1c\x1a\x1b\0\x7f\techo\r\ntwo\n");
+        assert_eq!(output, "\x1b[200~echo one\techo\r\ntwo\n\x1b[201~");
+    }
+
+    #[test]
+    fn paste_drops_control_characters_without_brackets() {
+        let output = paste_output(false, "a\x03b\x7fc\td\ne");
+        assert_eq!(output, "abc\td\ne");
     }
 }
