@@ -455,6 +455,7 @@ fn adjust_y_size(tree: &mut Tree, mut y_adjust: isize, cell_dimensions: &Termina
                     }
                     SplitDirection::Vertical => {
                         // y_adjust is negative
+                        let y_adjust_before = y_adjust;
                         if data.first.rows > 1 {
                             adjust_y_size(&mut *left, -1, cell_dimensions);
                             data.first.rows -= 1;
@@ -470,6 +471,11 @@ fn adjust_y_size(tree: &mut Tree, mut y_adjust: isize, cell_dimensions: &Termina
                                 .rows
                                 .saturating_mul(cell_dimensions.pixel_height);
                             y_adjust += 1;
+                        }
+                        if y_adjust == y_adjust_before {
+                            // Neither side can shrink any further, so give up
+                            // instead of looping forever.
+                            return;
                         }
                     }
                 }
@@ -2515,6 +2521,36 @@ mod test {
         assert_eq!(24, panes[2].height);
         assert_eq!(400, panes[2].pixel_width);
         assert_eq!(600, panes[2].pixel_height);
+    }
+
+    #[test]
+    fn adjust_y_size_does_not_loop_when_panes_cannot_shrink() {
+        let size = TerminalSize {
+            rows: 2,
+            cols: 80,
+            pixel_width: 800,
+            pixel_height: 100,
+            dpi: 96,
+        };
+        let pane_size = TerminalSize { rows: 1, ..size };
+        let mut tree = Tree::Node {
+            left: Box::new(Tree::Leaf(FakePane::new(1, pane_size))),
+            right: Box::new(Tree::Leaf(FakePane::new(2, pane_size))),
+            data: Some(SplitDirectionAndSize {
+                direction: SplitDirection::Vertical,
+                first: pane_size,
+                second: pane_size,
+            }),
+        };
+
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            adjust_y_size(&mut tree, -1, &size);
+            done.send(()).unwrap();
+        });
+
+        wait.recv_timeout(std::time::Duration::from_secs(5))
+            .expect("adjust_y_size did not terminate");
     }
 
     fn is_send_and_sync<T: Send + Sync>() -> bool {
