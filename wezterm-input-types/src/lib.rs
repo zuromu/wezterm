@@ -1647,22 +1647,27 @@ impl KeyEvent {
         self
     }
 
-    #[cfg(not(windows))]
+    #[cfg(all(not(windows), not(test)))]
     pub fn encode_win32_input_mode(&self) -> Option<String> {
         None
     }
 
     /// <https://github.com/microsoft/terminal/blob/main/doc/specs/%234999%20-%20Improved%20keyboard%20handling%20in%20Conpty.md>
-    #[cfg(windows)]
+    #[cfg(any(windows, test))]
     pub fn encode_win32_input_mode(&self) -> Option<String> {
         let phys = self.raw.as_ref()?;
 
         let vkey = phys.raw_code;
+        #[cfg(windows)]
         let scan_code = phys.scan_code;
+        #[cfg(not(windows))]
+        let scan_code = 0;
         // <https://docs.microsoft.com/en-us/windows/console/key-event-record-str>
         // defines the dwControlKeyState values
         let mut control_key_state = 0;
         const SHIFT_PRESSED: usize = 0x10;
+        const NUMLOCK_ON: usize = 0x20;
+        const CAPSLOCK_ON: usize = 0x80;
         const ENHANCED_KEY: usize = 0x100;
         const RIGHT_ALT_PRESSED: usize = 0x01;
         const LEFT_ALT_PRESSED: usize = 0x02;
@@ -1676,7 +1681,22 @@ impl KeyEvent {
             control_key_state |= SHIFT_PRESSED;
         }
 
-        if self.modifiers.contains(Modifiers::RIGHT_ALT) {
+        if self.leds.contains(KeyboardLedStatus::CAPS_LOCK) {
+            control_key_state |= CAPSLOCK_ON;
+        }
+        if self.leds.contains(KeyboardLedStatus::NUM_LOCK) {
+            control_key_state |= NUMLOCK_ON;
+        }
+
+        // The generic ALT modifier doesn't say which Alt key is held, so
+        // fall back to the raw event for the position of the key itself.
+        let raw_key = self.raw.as_ref().map(|raw| raw.key.clone());
+        let right_alt = self.modifiers.contains(Modifiers::RIGHT_ALT)
+            || matches!(
+                raw_key,
+                Some(KeyCode::RightAlt | KeyCode::Physical(PhysKeyCode::RightAlt))
+            );
+        if right_alt {
             control_key_state |= RIGHT_ALT_PRESSED;
         } else if self.modifiers.contains(Modifiers::ALT) {
             control_key_state |= LEFT_ALT_PRESSED;
@@ -1701,7 +1721,10 @@ impl KeyEvent {
         match &self.key {
             KeyCode::Composed(_) => None,
             KeyCode::Char(c) => {
+                #[cfg(windows)]
                 let uni = self.win32_uni_char.unwrap_or(*c) as u32;
+                #[cfg(not(windows))]
+                let uni = *c as u32;
                 Some(format!(
                     "\u{1b}[{};{};{};{};{};{}_",
                     vkey, scan_code, uni, key_down, control_key_state, self.repeat_count
@@ -3279,6 +3302,109 @@ mod test {
             }
             .encode_kitty(flags),
             "\x1b[27;1:3u".to_string()
+        );
+    }
+
+    #[test]
+    fn encode_win32_input_mode_control_key_state() {
+        fn encode(
+            key: KeyCode,
+            modifiers: Modifiers,
+            leds: KeyboardLedStatus,
+            raw_key: KeyCode,
+        ) -> usize {
+            let encoded = KeyEvent {
+                key,
+                modifiers,
+                leds,
+                repeat_count: 1,
+                key_is_down: true,
+                raw: Some(RawKeyEvent {
+                    key: raw_key,
+                    modifiers,
+                    leds,
+                    phys_code: None,
+                    raw_code: 0x41,
+                    #[cfg(windows)]
+                    scan_code: 0x1e,
+                    repeat_count: 1,
+                    key_is_down: true,
+                    handled: Handled::new(),
+                }),
+                #[cfg(windows)]
+                win32_uni_char: None,
+            }
+            .encode_win32_input_mode()
+            .expect("win32 input mode encoding");
+            let fields = encoded
+                .trim_start_matches("\u{1b}[")
+                .trim_end_matches('_')
+                .split(';')
+                .collect::<Vec<_>>();
+            fields[4].parse().expect("control key state")
+        }
+
+        const RIGHT_ALT_PRESSED: usize = 0x01;
+        const LEFT_ALT_PRESSED: usize = 0x02;
+        const NUMLOCK_ON: usize = 0x20;
+        const CAPSLOCK_ON: usize = 0x80;
+
+        // The lock state is part of the control key state, like conhost.
+        assert_eq!(
+            encode(
+                KeyCode::Char('A'),
+                Modifiers::NONE,
+                KeyboardLedStatus::CAPS_LOCK,
+                KeyCode::Physical(PhysKeyCode::A),
+            ),
+            CAPSLOCK_ON
+        );
+        assert_eq!(
+            encode(
+                KeyCode::Numpad(8),
+                Modifiers::NONE,
+                KeyboardLedStatus::NUM_LOCK,
+                KeyCode::Physical(PhysKeyCode::Keypad8),
+            ),
+            NUMLOCK_ON
+        );
+        assert_eq!(
+            encode(
+                KeyCode::Char('A'),
+                Modifiers::NONE,
+                KeyboardLedStatus::CAPS_LOCK | KeyboardLedStatus::NUM_LOCK,
+                KeyCode::Physical(PhysKeyCode::A),
+            ),
+            CAPSLOCK_ON | NUMLOCK_ON
+        );
+
+        // The generic ALT modifier doesn't say which Alt key is held.
+        assert_eq!(
+            encode(
+                KeyCode::RightAlt,
+                Modifiers::ALT,
+                KeyboardLedStatus::empty(),
+                KeyCode::Physical(PhysKeyCode::RightAlt),
+            ),
+            RIGHT_ALT_PRESSED
+        );
+        assert_eq!(
+            encode(
+                KeyCode::LeftAlt,
+                Modifiers::ALT,
+                KeyboardLedStatus::empty(),
+                KeyCode::Physical(PhysKeyCode::LeftAlt),
+            ),
+            LEFT_ALT_PRESSED
+        );
+        assert_eq!(
+            encode(
+                KeyCode::RightAlt,
+                Modifiers::RIGHT_ALT,
+                KeyboardLedStatus::empty(),
+                KeyCode::Physical(PhysKeyCode::RightAlt),
+            ),
+            RIGHT_ALT_PRESSED
         );
     }
 }
